@@ -31,6 +31,31 @@ static char *trim(char *s)
     return s;
 }
 
+static char *strip_comment(char *line)
+{
+    char quote=0;
+    int escaped=0;
+    for(char *p=line; *p; ++p) {
+        if (escaped) {
+            escaped=0;
+            continue;
+        }
+        if (*p=='\\' && quote) {
+            escaped=1;
+            continue;
+        }
+        if (quote) {
+            if (*p==quote) quote=0;
+        } else if (*p=='"' || *p=='\'') {
+            quote=*p;
+        } else if (*p==';') {
+            *p=0;
+            break;
+        }
+    }
+    return line;
+}
+
 static int emit_instruction(struct buffer *b, char *line, int is64)
 {
     static const unsigned char nop[] = {0x90}, ret[] = {0xc3}, syscall[] = {0x0f,0x05};
@@ -97,6 +122,82 @@ static int emit_instruction(struct buffer *b, char *line, int is64)
         }
         return 0;
     }
+    if (!strncmp(line,".ascii",6) && (line[6]==' ' || line[6]=='\t')) {
+        char *p=trim(line+6);
+        if (!*p) return -1;
+        while (*p) {
+            char quote=*p++;
+            if (quote!='"' && quote!='\'') return -1;
+            int closed=0;
+            while (*p) {
+                if (*p==quote) {
+                    ++p;
+                    closed=1;
+                    break;
+                }
+                unsigned char byte;
+                if (*p!='\\') {
+                    byte=(unsigned char)*p++;
+                } else {
+                    ++p;
+                    if (!*p) return -1;
+                    switch (*p) {
+                        case 'a': byte='\a'; ++p; break;
+                        case 'b': byte='\b'; ++p; break;
+                        case 'f': byte='\f'; ++p; break;
+                        case 'n': byte='\n'; ++p; break;
+                        case 'r': byte='\r'; ++p; break;
+                        case 't': byte='\t'; ++p; break;
+                        case 'v': byte='\v'; ++p; break;
+                        case '\\': byte='\\'; ++p; break;
+                        case '"': byte='"'; ++p; break;
+                        case '\'': byte='\''; ++p; break;
+                        case 'x': {
+                            ++p;
+                            unsigned value=0;
+                            int digits=0;
+                            while (*p && digits<2) {
+                                char c=*p;
+                                unsigned digit;
+                                if (c >= '0' && c <= '9') digit=(unsigned)(c-'0');
+                                else if (c >= 'a' && c <= 'f') digit=(unsigned)(c-'a'+10);
+                                else if (c >= 'A' && c <= 'F') digit=(unsigned)(c-'A'+10);
+                                else break;
+                                value=value*16+digit;
+                                ++p;
+                                ++digits;
+                            }
+                            if (!digits) return -1;
+                            byte=(unsigned char)value;
+                            break;
+                        }
+                        default:
+                            if (*p >= '0' && *p <= '7') {
+                                unsigned value=0;
+                                int digits=0;
+                                while (*p >= '0' && *p <= '7' && digits<3) {
+                                    value=value*8+(unsigned)(*p-'0');
+                                    ++p;
+                                    ++digits;
+                                }
+                                byte=(unsigned char)value;
+                            } else {
+                                byte=(unsigned char)*p++;
+                            }
+                            break;
+                    }
+                }
+                if (append(b,&byte,1)) return -1;
+            }
+            if (!closed) return -1;
+            p=trim(p);
+            if (!*p) break;
+            if (*p!=',') return -1;
+            p=trim(p+1);
+            if (!*p) return -1;
+        }
+        return 0;
+    }
     return -1;
 }
 
@@ -137,18 +238,20 @@ int main(int argc,char **argv)
     const char *input=NULL,*output=NULL,*target="x86_64";
     for(int i=1;i<argc;i++) {
         if(!strcmp(argv[i],"-o") && i+1<argc) output=argv[++i];
+        else if(!strcmp(argv[i],"-m32")) target="i386";
+        else if(!strcmp(argv[i],"-m64")) target="x86_64";
         else if(!strcmp(argv[i],"--target") && i+1<argc) target=argv[++i];
-        else if(!strcmp(argv[i],"--help")) { puts("mcc-as --target <i386|x86_64> -o output.o input.s"); return 0; }
+        else if(!strcmp(argv[i],"--help")) { puts("mcc-as [-m32|-m64] -o output.o input.s"); return 0; }
         else if(argv[i][0]=='-') { fprintf(stderr,"mcc-as: unknown option: %s\n",argv[i]); return 2; }
         else input=argv[i];
     }
-    if(!input||!output|| (strcmp(target,"i386")&&strcmp(target,"x86_64"))) { fprintf(stderr,"usage: mcc-as --target <i386|x86_64> -o output.o input.s\n"); return 2; }
+    if(!input||!output|| (strcmp(target,"i386")&&strcmp(target,"x86_64"))) { fprintf(stderr,"usage: mcc-as [-m32|-m64] -o output.o input.s\n"); return 2; }
     FILE *f=fopen(input,"r"); if(!f){perror(input);return 1;}
     struct buffer text={0}; char *line=NULL; size_t cap=0; ssize_t len; unsigned lineno=0; int failed=0;
     while((len=getline(&line,&cap,f))!=-1) {
         (void)len; ++lineno;
         char *p=trim(line);
-        char *comment=strchr(p,';'); if(comment)*comment=0;
+        p=strip_comment(p);
         p=trim(p); if(!*p)continue;
         if(p[strlen(p)-1]==':' || !strncmp(p,".global ",8) || !strncmp(p,".globl ",7) || !strcmp(p,".text") || !strcmp(p,".section .text") || !strcmp(p,".intel_syntax noprefix")) continue;
         if(emit_instruction(&text,p,!strcmp(target,"x86_64"))) { fprintf(stderr,"%s:%u: mcc-as: unsupported or invalid instruction: %s\n",input,lineno,p); failed=1; break; }

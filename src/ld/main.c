@@ -96,13 +96,15 @@ int main(int argc,char **argv)
     const char *input=NULL,*output=NULL,*target="x86_64";
     for(int i=1;i<argc;i++) {
         if(!strcmp(argv[i],"-o")&&i+1<argc)output=argv[++i];
+        else if(!strcmp(argv[i],"-m32"))target="i386";
+        else if(!strcmp(argv[i],"-m64"))target="x86_64";
         else if(!strcmp(argv[i],"--target")&&i+1<argc)target=argv[++i];
-        else if(!strcmp(argv[i],"--help")){puts("mcc-ld --target <i386|x86_64> -o output.elf input.o");return 0;}
+        else if(!strcmp(argv[i],"--help")){puts("mcc-ld [-m32|-m64] -o output.elf input.o");return 0;}
         else if(argv[i][0]=='-'){fprintf(stderr,"mcc-ld: unknown option: %s\n",argv[i]);return 2;}
         else if(!input)input=argv[i];
         else {fprintf(stderr,"mcc-ld: this initial linker accepts one input object\n");return 2;}
     }
-    if(!input||!output||(strcmp(target,"i386")&&strcmp(target,"x86_64"))){fprintf(stderr,"usage: mcc-ld --target <i386|x86_64> -o output.elf input.o\n");return 2;}
+    if(!input||!output||(strcmp(target,"i386")&&strcmp(target,"x86_64"))){fprintf(stderr,"usage: mcc-ld [-m32|-m64] -o output.elf input.o\n");return 2;}
     if(link_file(input,output,!strcmp(target,"x86_64"))){fprintf(stderr,"mcc-ld: link failed\n");return 1;}
     return 0;
 }

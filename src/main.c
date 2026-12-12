@@ -1,9 +1,63 @@
+#define _POSIX_C_SOURCE 200809L
 #include <elf.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <sys/wait.h>
+
+static int run_command(char *const argv[])
+{
+    pid_t pid=fork();
+    if(pid<0){perror("fork");return -1;}
+    if(pid==0){execvp(argv[0],argv);perror(argv[0]);_exit(127);}
+    int status;
+    if(waitpid(pid,&status,0)<0){perror("waitpid");return -1;}
+    return WIFEXITED(status)?WEXITSTATUS(status):-1;
+}
+
+static int compile_and_link_c(const char *input,const char *output,int is64,
+                               char *const library_dirs[],size_t library_dir_count,
+                               char *const libraries[],size_t library_count)
+{
+    char object_template[]="/tmp/mcc-c-XXXXXX";
+    int fd=mkstemp(object_template);
+    if(fd<0){perror("mkstemp");return -1;}
+    close(fd);
+
+    char arch[16];
+    snprintf(arch,sizeof(arch),"%s",is64?"-m64":"-m32");
+    char *compile[]={
+        "gcc",arch,"-std=c11","-ffreestanding","-fno-builtin","-fno-stack-protector",
+        "-fno-pie","-Ilibc/include","-c",(char *)input,"-o",object_template,NULL
+    };
+    int result=run_command(compile);
+    if(!result) {
+        char *link[64]={
+            "gcc",arch,"-nostdlib","-static","-no-pie","-Wl,-e,_start",
+            "-o",(char *)output,"mcrt0.o",object_template,"libmcclib.a"
+        };
+        size_t arg_count=11;
+        for(size_t i=0;i<library_dir_count;i++) {
+            if(arg_count+2>=sizeof(link)/sizeof(link[0])) return -1;
+            link[arg_count++]="-L";
+            link[arg_count++]=library_dirs[i];
+        }
+        for(size_t i=0;i<library_count;i++) {
+            if(arg_count+2>=sizeof(link)/sizeof(link[0])) return -1;
+            link[arg_count++]="-l";
+            link[arg_count++]=libraries[i];
+        }
+        if(arg_count+1>=sizeof(link)/sizeof(link[0])) return -1;
+        link[arg_count++]="-lgcc";
+        link[arg_count]=NULL;
+        result=run_command(link);
+    }
+    unlink(object_template);
+    return result;
+}
 
 static int link_file(const char *input, const char *output, int is64)
 {
@@ -246,27 +300,58 @@ static int link_file(const char *input, const char *output, int is64)
 int main(int argc, char **argv)
 {
     const char *input = NULL;
-    const char *output = NULL;
+    const char *output = "a.out";
     const char *target = "x86_64";
+    char *library_dirs[64];
+    char *libraries[64];
+    size_t library_dir_count=0,library_count=0;
 
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "-m32") == 0) {
+            target = "i386";
+        } else if (strcmp(argv[i], "-m64") == 0) {
+            target = "x86_64";
+        } else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
             target = argv[++i];
-        } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
-            output = argv[++i];
+        } else if (strcmp(argv[i], "-L") == 0) {
+            if(i+1>=argc){fprintf(stderr,"mcc: -L requires a directory\n");return 2;}
+            if(library_dir_count>=64){fprintf(stderr,"mcc: too many -L options\n");return 2;}
+            library_dirs[library_dir_count++]=argv[++i];
+        } else if (!strncmp(argv[i], "-L", 2)) {
+            if(argv[i][2]=='\0'){fprintf(stderr,"mcc: -L requires a directory\n");return 2;}
+            if(library_dir_count>=64){fprintf(stderr,"mcc: too many -L options\n");return 2;}
+            library_dirs[library_dir_count++]=argv[i]+2;
+        } else if (strcmp(argv[i], "-l") == 0) {
+            if(i+1>=argc){fprintf(stderr,"mcc: -l requires a library name\n");return 2;}
+            if(library_count>=64){fprintf(stderr,"mcc: too many -l options\n");return 2;}
+            libraries[library_count++]=argv[++i];
+        } else if (!strncmp(argv[i], "-l", 2)) {
+            if(argv[i][2]=='\0'){fprintf(stderr,"mcc: -l requires a library name\n");return 2;}
+            if(library_count>=64){fprintf(stderr,"mcc: too many -l options\n");return 2;}
+            libraries[library_count++]=argv[i]+2;
+        } else if (strcmp(argv[i], "-o") == 0) {
+            if (i + 1 < argc && argv[i + 1][0] != '-') output = argv[++i];
+            else output = "a.out";
         } else if (strcmp(argv[i], "--help") == 0) {
-            printf("usage: mcc-ld --target <i386|x86_64> -o output.elf input.o\n");
+            printf("usage: mcc [-m32|-m64] [-L dir] [-l lib] -o [output] input.c|input.o\n");
             return 0;
-        } else {
+        } else if (argv[i][0] != '-') {
             input = argv[i];
         }
     }
 
-    if (!input || !output ||
+    if (!input ||
         (strcmp(target, "i386") != 0 && strcmp(target, "x86_64") != 0)) {
-        fprintf(stderr, "usage: mcc-ld --target <i386|x86_64> -o output.elf input.o\n");
+        fprintf(stderr, "usage: mcc [-m32|-m64] [-L dir] [-l lib] -o [output] input.c|input.o\n");
         return 2;
     }
 
-    return link_file(input, output, strcmp(target, "x86_64") == 0);
+    int is64 = strcmp(target, "x86_64") == 0;
+    size_t len=strlen(input);
+    if(len>=2 && !strcmp(input+len-2,".c")) {
+        int result=compile_and_link_c(input,output,is64,library_dirs,library_dir_count,libraries,library_count);
+        if(result) fprintf(stderr,"mcc: failed to compile and link %s\n",input);
+        return result?1:0;
+    }
+    return link_file(input, output, is64);
 }

@@ -16,7 +16,7 @@ _start:
     movl %eax, %edi
     movl $60, %eax
     syscall
-    ud2
+    ud2 # Should never reach here
 
     .size _start, .-_start
 #elif defined(__i386__)

@@ -72,12 +72,12 @@ startup object with `TARGET_ARCH=i386` first.
 ## Assembler and linker
 
 The initial assembler supports `nop`, `ret`, `syscall` (x86-64), `int 0x80`,
-a few register-immediate and xor instructions, and `.byte`. It accepts a small
+a few register-immediate and xor instructions, `.byte`, and `.ascii`. It accepts a small
 Intel-syntax-like source subset and emits ELF32 or ELF64 `ET_REL` files.
 
 ```sh
-./mcc-as --target x86_64 -o start.o start.s
-./mcc-ld --target x86_64 -o program.elf start.o
+./mcc-as -o start.o start.s
+./mcc-ld -o program.elf start.o
 ```
 
 The initial linker accepts one MCC-generated object, links its `.text` section,
@@ -99,8 +99,10 @@ expression evaluation in `#if`, and full standard conformance are not implemente
 `mcc` can generate minimal Linux ELF executables for i386 and x86-64:
 
 ```sh
-./mcc --target x86_64 -o hello.elf
-./mcc --target i386 -o hello32.elf
+./mcc -o hello.elf
+./mcc -m32 -o hello32.elf
+./mcc tests/main.c -o
+./mcc tests/main.c -L /opt/mcc/lib -lm
 ```
 
 These smoke-test programs exit with status 0. MCC is not yet a C compiler; the
